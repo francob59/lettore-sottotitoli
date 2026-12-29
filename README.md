@@ -5,3 +5,5 @@ Pagina web per le giurie di Nebrodi Cinema Doc: legge i sottotitoli inglesi impr
 Serve Google Chrome aggiornato, su computer.
 
 La lettura del testo usa [Tesseract.js](https://github.com/naptha/tesseract.js) (licenza Apache 2.0), incorporato in `index.html`.
+
+La versione di prova in `voce/` usa anche un elenco di parole inglesi del progetto SCOWL (vedi `voce/SCOWL-Copyright.txt`).
