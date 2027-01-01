@@ -59,7 +59,7 @@ select{font:inherit;color:var(--ink);background:#2a3136;border:1px solid var(--l
 <section id="setup">
 <ol>
 <li><h2>1. Prepara il traduttore</h2>
-<p class="dim">La traduzione avviene su questo computer. La prima volta il lettore scarica il traduttore (circa 28 MB).</p>
+<p class="dim">La traduzione avviene su questo computer. La prima volta può servire qualche minuto per scaricare la lingua italiana.</p>
 <button id="prep" class="go">Prepara il traduttore</button> <span id="prepS" class="dim" role="status"></span></li>
 <li><h2>2. Apri il film in un'altra scheda</h2>
 <p class="dim">Apri il film dentro la piattaforma FilmFreeway, come fai di solito, in questa stessa finestra di Chrome. Lascialo in pausa all'inizio.</p></li>
@@ -182,7 +182,7 @@ $('link').onclick=async()=>{
     warn('L\'audio della scheda non è condiviso, quindi ho tolto il ritardo: i sottotitoli arriveranno un po\' dopo. Per averli a tempo, scollega e ricollega la scheda lasciando attivo l\'audio.');
   }
   $('delay').disabled=!at;
-  frames=[];cues=[];shown=null;cur=null;prevMask=lastMask=pending=null;hist=[];changedAt=0;wasBlank=true;hinted=false;blackSince=0;bandAt=performance.now();foundAt=-1e9;homeBand=null;ages=null;agedAt=0;t0=performance.now();running=true;$('rows').replaceChildren();
+  frames=[];cues=[];shown=null;cur=null;prevMask=lastMask=pending=null;hist=[];changedAt=0;wasBlank=true;hinted=false;blackSince=0;bandAt=performance.now();foundAt=-1e9;homeBand=null;ages=null;agedAt=0;acc=null;inks={y:0,w:0};badY=0;skipY=false;t0=performance.now();running=true;$('rows').replaceChildren();
   $('setup').hidden=true;$('player').hidden=false;
   stat('Scheda collegata. Fai partire il film nell\'altra scheda, mettilo a schermo intero lì, poi torna qui.');
   video.requestVideoFrameCallback(onFrame);requestAnimationFrame(paint);sample();
@@ -262,7 +262,7 @@ let prevMask=null,cur=null,ocrBusy=false,pending=null,blackSince=0,seq=0;
    di un sottotitolo. Si riconoscono dal tempo e si escludono, altrimenti coprono i cambi di battuta. */
 const FIXED_MS=9000;
 let ages=null,agedAt=0;
-function forgetFixed(){ages=null;agedAt=0;hist=[];prevMask=lastMask=null;changedAt=0}
+function forgetFixed(){ages=null;agedAt=0;hist=[];acc=null;prevMask=lastMask=null;changedAt=0}
 function dropFixed(comps,N,moving){
   const now=performance.now(),dt=agedAt?Math.min(500,now-agedAt):0;agedAt=now;
   if(!ages||ages.length!==N)ages=new Uint16Array(N);
@@ -272,31 +272,15 @@ function dropFixed(comps,N,moving){
   }
   return comps.filter(c=>{let old=0;for(const p of c.px)if(ages[p]>FIXED_MS)old++;return old<c.px.length*.5});
 }
-function readMask(moving=true){
-  const vw=video.videoWidth,vh=video.videoHeight;
-  const sx=region.x*vw,sy=region.y*vh,sw=region.w*vw,sh=region.h*vh;
-  const k=Math.min(2,Math.max(.5,1500/sw)),W=Math.round(sw*k),H=Math.round(sh*k);
-  if(W<20||H<10)return null;
-  oc.width=W;oc.height=H;octx.imageSmoothingQuality='high';
-  octx.drawImage(video,sx,sy,sw,sh,0,0,W,H);
-  const img=octx.getImageData(0,0,W,H),d=img.data,N=W*H,on=new Uint8Array(N);
-  // soglia adattata alla luminosità della fascia: alcuni film hanno sottotitoli grigi
-  const H256=new Uint32Array(256);for(let i=0;i<N;i+=3)H256[d[i*4+1]]++;
-  let max=255;for(let c=0;max>0&&(c+=H256[max])<N/3*.0015;)max--;
-  const lo=Math.min(160,Math.max(95,max*.74));
-  for(let i=0;i<N;i++){
-    const r=d[i*4],g=d[i*4+1],b=d[i*4+2];
-    // bianco, grigio chiaro o giallo
-    if(r>lo+5&&g>lo&&Math.abs(r-g)<50&&(b>lo-10||b<g-60))on[i]=1;
-  }
-  // i sottotitoli stanno fermi mentre lo sfondo si muove: tengo solo i punti chiari in tutte le ultime tre letture
-  if(hist.length&&hist[0].length!==N)hist=[];
-  hist.push(on.slice());if(hist.length>3)hist.shift();
-  for(let j=0;j<hist.length-1;j++){const q=hist[j];for(let i=0;i<N;i++)on[i]&=q[i]}
-  const stack=new Int32Array(N),keep=new Uint8Array(N);
-  const maxH=vh*k*.085,minH=vh*k*.009;
-  let comps=[];
-  let n=0,x0=W,x1=0,y0=H,y1=0,ink=0;
+/* Due modi di riconoscere il testo: 'y' per sottotitoli gialli o verdi (conta la saturazione, lo sfondo grigio
+   o bianco sparisce) e 'w' per quelli bianchi o grigi (conta la luminosità). */
+let inks={y:0,w:0},badY=0,skipY=false;
+function topLevel(sig,share){
+  const H=new Uint32Array(256),N=sig.length;let n=0;for(let i=0;i<N;i+=3){H[sig[i]]++;n++}
+  let max=255;for(let c=0;max>0&&(c+=H[max])<n*share;)max--;return max;
+}
+function findShapes(on,W,H,maxH){
+  const N=W*H,stack=new Int32Array(N),comps=[];
   for(let s=0;s<N;s++){
     if(on[s]!==1)continue;
     let sp=0,len=0,a=W,b=0,c=H,e=0;stack[sp++]=s;on[s]=2;
@@ -313,12 +297,83 @@ function readMask(moving=true){
     if(h>maxH||w>maxH*4||len<6||a===0||c===0||b===W-1||e===H-1)continue;
     comps.push({px,h,len,a,b,c,e});
   }
-  comps=dropFixed(comps,N,moving);
-  for(const {h,len,a,b,c,e} of comps)if(h>=minH){n++;ink+=len;if(a<x0)x0=a;if(b>x1)x1=b;if(c<y0)y0=c;if(e>y1)y1=e}
+  return comps;
+}
+function readMask(moving=true){
+  const vw=video.videoWidth,vh=video.videoHeight;
+  const sx=region.x*vw,sy=region.y*vh,sw=region.w*vw,sh=region.h*vh;
+  const k=Math.min(2,Math.max(.5,1500/sw)),W=Math.round(sw*k),H=Math.round(sh*k);
+  if(W<20||H<10)return null;
+  oc.width=W;oc.height=H;octx.imageSmoothingQuality='high';
+  octx.drawImage(video,sx,sy,sw,sh,0,0,W,H);
+  const d=octx.getImageData(0,0,W,H).data,N=W*H,sigY=new Uint8Array(N),sigW=new Uint8Array(N),onY=new Uint8Array(N),onW=new Uint8Array(N);
+  for(let i=0;i<N;i++){
+    const r=d[i*4],g=d[i*4+1],b=d[i*4+2],y=Math.min(r*1.25,g)-b;
+    sigY[i]=y>0?y:0;
+    sigW[i]=Math.abs(r-g)<50?Math.min(r,g):0;
+  }
+  const hiY=topLevel(sigY,.001),loY=Math.max(38,hiY*.5),hiW=topLevel(sigW,.0015),loW=Math.min(160,Math.max(95,hiW*.74));
+  for(let i=0;i<N;i++){
+    if(sigY[i]>loY)onY[i]=1;
+    if(sigW[i]>loW&&(d[i*4+2]>loW-10||d[i*4+2]<d[i*4+1]-60))onW[i]=1;
+  }
+  // i sottotitoli stanno fermi mentre lo sfondo si muove: tengo solo i punti accesi in tutte le ultime tre letture
+  if(hist.length&&hist[0][0].length!==N)hist=[];
+  hist.push([onY.slice(),onW.slice()]);if(hist.length>3)hist.shift();
+  for(let j=0;j<hist.length-1;j++){const [q,v]=hist[j];for(let i=0;i<N;i++){onY[i]&=q[i];onW[i]&=v[i]}}
+  const maxH=vh*k*.085,minH=vh*k*.009;
+  const letter=c=>c.h>=minH;
+  let mode='y',comps=hiY>50&&!skipY?dropFixed(findShapes(onY,W,H,maxH),N,moving):[];
+  // se il film ha già mostrato sottotitoli colorati, le scritte bianche non interessano
+  const onlyY=!skipY&&inks.y>=3&&inks.y>3*inks.w&&performance.now()-foundAt<90000;
+  if(comps.filter(letter).length<3&&!onlyY){mode='w';comps=dropFixed(findShapes(onW,W,H,maxH),N,moving)}
+  const keep=new Uint8Array(N);
+  let n=0,x0=W,x1=0,y0=H,y1=0;
   // via i puntini di sfondo tra le lettere, molto più piccoli di un punto fermo
-  const hs=comps.filter(c=>c.h>=minH).map(c=>c.h).sort((a,b)=>a-b),med=hs[hs.length>>1]||0;
-  for(const c of comps)if(c.len>=.016*med*med)for(const p of c.px)keep[p]=1;
-  return {W,H,keep,n,ink,max,box:[x0,y0,x1,y1]};
+  const hs=comps.filter(letter).map(c=>c.h).sort((a,b)=>a-b),med=hs[hs.length>>1]||0;
+  for(const c of comps){
+    if(c.len<.016*med*med)continue;
+    for(const p of c.px)keep[p]=1;
+    if(letter(c)){n++;if(c.a<x0)x0=c.a;if(c.b>x1)x1=c.b;if(c.c<y0)y0=c.c;if(c.e>y1)y1=c.e}
+  }
+  return {W,H,keep,n,med,mode,sig:mode==='y'?sigY:sigW,lo:mode==='y'?loY:loW,hi:mode==='y'?hiY:hiW,box:[x0,y0,x1,y1]};
+}
+/* Somma i fotogrammi in cui la battuta resta ferma: le lettere si rinforzano, rumore e sfondo si attenuano. */
+let acc=null;
+function accumulate(m,same){
+  const N=m.sig.length;
+  if(!same||!acc||acc.sum.length!==N||acc.mode!==m.mode)acc={n:0,mode:m.mode,sum:new Uint16Array(N),min:new Uint8Array(N).fill(255)};
+  if(acc.n<200){acc.n++;const {sum,min}=acc,g=m.sig;for(let i=0;i<N;i++){sum[i]+=g[i];if(g[i]<min[i])min[i]=g[i]}}
+  m.acc={n:acc.n,sum:acc.sum.slice(),min:acc.min.slice()};
+}
+/* Ritaglia il testo, conserva le sfumature dei bordi e lo porta all'altezza che l'OCR legge meglio. */
+const inkA=document.createElement('canvas'),inkB=document.createElement('canvas');
+function inkImage(m,kind){
+  const pad=Math.max(6,m.med*.8|0),X=Math.max(0,m.box[0]-pad),Y=Math.max(0,m.box[1]-pad),
+    w=Math.min(m.W,m.box[2]+pad+1)-X,h=Math.min(m.H,m.box[3]+pad+1)-Y,R=Math.max(2,Math.round(m.med*.12)),near=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(m.keep[(y+Y)*m.W+x+X])
+    for(let j=-R;j<=R;j++)for(let i=-R;i<=R;i++){const u=x+i,v=y+j;if(u>=0&&v>=0&&u<w&&v<h)near[v*w+u]=1}
+  inkA.width=w;inkA.height=h;const c=inkA.getContext('2d'),id=c.createImageData(w,h),a=m.acc;
+  const lo=m.lo*(m.mode==='y'?.35:.6),hi=Math.max(lo+20,m.mode==='y'?m.hi*.9:m.hi*.97);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const p=(y+Y)*m.W+x+X,q=y*w+x;let v=255;
+    if(near[q]){const g=kind==='mean'?a.sum[p]/a.n:kind==='min'?a.min[p]:m.sig[p];v=255-255*Math.max(0,Math.min(1,(g-lo)/(hi-lo)))}
+    id.data[q*4]=id.data[q*4+1]=id.data[q*4+2]=v;id.data[q*4+3]=255;
+  }
+  c.putImageData(id,0,0);
+  const z=Math.min(3.5,Math.max(.5,TALL/Math.max(4,m.med))),M=14;
+  inkB.width=Math.round(w*z)+2*M;inkB.height=Math.round(h*z)+2*M;const o=inkB.getContext('2d');
+  o.fillStyle='#fff';o.fillRect(0,0,inkB.width,inkB.height);o.imageSmoothingQuality='high';o.drawImage(inkA,0,0,w,h,M,M,w*z,h*z);
+  return {canvas:inkB,back:(x,y)=>[(x-M)/z+X,(y-M)/z+Y]};
+}
+let TALL=28;
+async function readText(m,kind){
+  const im=inkImage(m,kind||(m.mode==='y'?'mean':'min'));
+  const {data}=await ocr.recognize(im.canvas,{},{blocks:true,text:false});
+  for(const b of data.blocks||[])for(const p of b.paragraphs)for(const l of p.lines)for(const w of l.words){
+    const q=w.bbox,[a,c]=im.back(q.x0,q.y0),[e,f]=im.back(q.x1,q.y1);w.bbox={x0:a,y0:c,x1:e,y1:f};
+  }
+  return parse(data,m);
 }
 function similarMask(a,b){
   if(!a||!b||a.W!==b.W||a.H!==b.H)return false;
@@ -360,6 +415,7 @@ function sample(){
   checkBlack(now);
   const has=m.n>=2;
   if(!has){retries=0;prevMask=lastMask=null;changedAt=0;wasBlank=true;pending=null;if(cur){cur.end=now;cur=null}seq++;return}
+  accumulate(m,similarMask(lastMask,m));
   if(similarMask(prevMask,m)){changedAt=0;lastMask=m;return}
   if(!changedAt){changedAt=wasBlank?now-280:now;wasBlank=false}
   const steady=similarMask(lastMask,m);lastMask=m;
@@ -368,18 +424,13 @@ function sample(){
   if(ocrBusy){pending={m,t:pending?pending.t:t,s:seq};return}
   recognize(m,t,seq);
 }
-const wide=document.createElement('canvas');
 async function recognize(m,t,s){
   ocrBusy=true;
   try{
-    const id=octx.createImageData(m.W,m.H),d=id.data;
-    for(let i=0;i<m.keep.length;i++){const v=m.keep[i]?0:255;d[i*4]=d[i*4+1]=d[i*4+2]=v;d[i*4+3]=255}
-    wide.width=m.W;wide.height=m.H;wide.getContext('2d').putImageData(id,0,0);
-    const {data}=await ocr.recognize(wide,{},{blocks:true,text:false});
-    const r=parse(data,m);
+    const r=await readText(m);
     if(running)accept(r,m,t,s);
-    // lettura dubbia: riprova tra poco, quando lo sfondo dietro le lettere è cambiato
-    if((r.doubt||!r.lines.length&&m.n>5)&&s===seq&&retries<4){retries++;setTimeout(()=>{if(s===seq&&!changedAt)prevMask=null},260)}
+    // una seconda lettura, con più fotogrammi sommati, è quasi sempre migliore; altre solo se restano dubbi
+    if((retries<1||r.doubt||!r.lines.length&&m.n>5)&&s===seq&&retries<4){retries++;setTimeout(()=>{if(s===seq&&!changedAt)prevMask=null},380)}
   }catch(e){console.error(e)}
   ocrBusy=false;
   if(pending&&running){const p=pending;pending=null;recognize(p.m,p.t,p.s)}
@@ -482,36 +533,56 @@ function parse(data,m){
   }
   // su sfondi movimentati l'OCR vede lettere sparse: serve almeno una parola vera, o una breve letta con certezza
   const all=(data.blocks||[]).flatMap(b=>b.paragraphs).flatMap(p=>p.lines).flatMap(l=>l.words);
-  if(!all.some(w=>/^\W*[\p{L}']{4,}\W*$/u.test(w.text)&&w.confidence>70||/^\W*(\p{Lu}?\p{Ll}{1,2}|\p{Lu}{2,3}|I|I'm)\W*$/u.test(w.text)&&w.confidence>88))out.length=0;
+  if(!all.some(w=>/^\W*[\p{L}']{4,}\W*$/u.test(w.text)&&w.confidence>70||/^\W*(\p{Lu}?\p{Ll}{1,2}|\p{Lu}{2,3}|I|I'm)\W*$/u.test(w.text)&&w.confidence>88&&all.length<=3))out.length=0;
   const box=out.length?[region.x+x0/m.W*region.w,region.y+y0/m.H*region.h,(x1-x0)/m.W*region.w,(y1-y0)/m.H*region.h]:null;
   return {lines:out,box,score:score/(1+doubt*.25),doubt};
 }
 let nextId=1;
+/* quanto coincidono le lettere di due letture: [parte comune su tutto, parte comune sulla più piccola] */
+function inkMatch(a,b){
+  if(!a||a.W!==b.W||a.H!==b.H||a.mode!==b.mode)return null;
+  let i=0,n=0,m=0;for(let p=0;p<a.keep.length;p++){const x=a.keep[p],y=b.keep[p];n+=x;m+=y;i+=x&y}
+  return [i/(n+m-i||1),i/(Math.min(n,m)||1)];
+}
+function vote(c,en,r){
+  c.votes[en]=Math.max(c.votes[en]||0,r.score)+(c.votes[en]?r.score*.1:0);
+  const seen=performance.now()>c.start+delay*1000&&delay>0;  // già sullo schermo: non cambiarla più
+  if(en!==c.en&&c.votes[en]>c.votes[c.en]&&!c.edited&&!seen){c.en=en;c.box=r.box;translate(c)}
+}
 function accept(r,m,t,s){
   if(!r.lines.length){if(cur&&s===seq&&t-cur.last>700){cur.end=t;cur=null}return}
   const en=r.lines.join('\n');
   const prev=cues[cues.length-1];
   const near=prev&&(prev===cur||t-prev.end<500);
-  if(near&&frag(en,prev.en)){if(s===seq){prev.end=Infinity;cur=prev}return}
-  if(near&&t-prev.start<900&&frag(prev.en,en)&&!prev.edited){
+  // stesse lettere nello stesso posto: è la stessa battuta riletta, anche se il testo letto è diverso
+  const ink=near?inkMatch(prev.mask,m):null;
+  if(ink&&ink[0]>.55){
+    prev.last=t;if(s===seq){prev.end=Infinity;cur=prev}
+    vote(prev,en,r);return;
+  }
+  // lettere diverse in quel posto: è una battuta nuova, anche se ripete parole della precedente
+  const other=ink&&ink[1]<.45&&sim(prev.en,en)<.9;
+  if(near&&!other&&frag(en,prev.en)){if(s===seq){prev.end=Infinity;cur=prev}return}
+  if(near&&!other&&t-prev.start<900&&frag(prev.en,en)&&!prev.edited){
     // la prima lettura aveva visto la battuta a metà
     prev.en=en;prev.box=r.box;prev.votes={[en]:r.score};prev.last=t;prev.it='';if(s===seq){prev.end=Infinity;cur=prev}
     translate(prev);return;
   }
   // righe nuove accanto a un testo già presente da un po' (una scritta fissa): è un'altra battuta
   const grown=prev&&t-prev.start>900&&letters_(en)>letters_(prev.en)*1.35;
-  if(prev&&!grown&&(sim(prev.en,en)>.72||partOf(en,prev.en)||partOf(prev.en,en))&&(prev===cur||t-prev.end<500)){
+  if(prev&&!grown&&!other&&(sim(prev.en,en)>.72||partOf(en,prev.en)||partOf(prev.en,en))&&(prev===cur||t-prev.end<500)){
     prev.last=t;
     if(s===seq){prev.end=Infinity;cur=prev}
-    prev.votes[en]=(prev.votes[en]||0)+r.score;
-    const seen=performance.now()>prev.start+delay*1000&&delay>0;  // già sullo schermo: non cambiarla più
-    if(en!==prev.en&&prev.votes[en]>prev.votes[prev.en]&&!prev.edited&&!seen){prev.en=en;prev.box=r.box;translate(prev)}
+    vote(prev,en,r);
     return;
   }
   if(cur)cur.end=t;
   retries=0;foundAt=performance.now();
   if(r.lines.some(l=>letters_(l)>7))homeBand=region.y;
-  const c={id:nextId++,start:t-40,end:s===seq?Infinity:t+1200,last:t,en,it:'',box:r.box,votes:{[en]:r.score}};
+  const c={id:nextId++,start:t-40,end:s===seq?Infinity:t+1200,last:t,en,it:'',box:r.box,votes:{[en]:r.score},mask:m};
+  if(r.lines.some(l=>letters_(l)>7)&&!r.doubt)inks[m.mode]++;
+  // sfondi molto colorati: se il modo 'colore' legge male più volte di seguito, torna a quello della luminosità
+  if(m.mode==='y'){badY=r.doubt?badY+1:Math.max(0,badY-2);if(badY>=3&&inks.y<3)skipY=true}
   if(s===seq)cur=c;
   cues.push(c);translate(c);
 }
@@ -536,8 +607,8 @@ function frag(a,b){
 function recall(en){let best=null,bs=.86;for(const e of memory){const s=sim(e.en,en);if(s>=bs){bs=s;best=e;if(s===1)break}}return best&&best.it}
 
 /* ---------- traduzione ----------
-   Il traduttore (Bergamot, lo stesso di Firefox) gira in questa pagina e non dipende da quello di Chrome,
-   che resta solo come riserva se lo scaricamento non riesce. */
+   Si usa il traduttore di Chrome, più curato. Se non c'è, non risponde o si blocca, subentra da solo quello
+   incluso nel lettore (Bergamot, lo stesso di Firefox), che gira in questa pagina. */
 const SITE='https://francob59.github.io/lettore-sottotitoli/motore/';
 const ENGINE=/^(localhost|127\.)/.test(location.hostname)?'/motore/':SITE;
 const PARTS={wasm:'motore.wasm.gz',model:'modello.bin.gz',lex:'lessico.bin.gz',vocab:'vocabolario.spm.gz'},PARTS_MB=28;
@@ -560,9 +631,10 @@ async function part(name,onBytes){
   }
   return res;
 }
-async function loadEngineFiles(){
-  if(engineFiles)return;
-  let got=0;const tick=n=>{got+=n;$('prepS').textContent='Scaricamento del traduttore (solo la prima volta): '+Math.min(99,Math.round(got/PARTS_MB/1e4))+'%'};
+let loadingFiles=null;
+const loadEngineFiles=()=>engineFiles?Promise.resolve():loadingFiles=loadingFiles||fetchEngine().finally(()=>{loadingFiles=null});
+async function fetchEngine(){
+  let got=0;const tick=n=>{got+=n;if(!translator)$('prepS').textContent='Scaricamento del traduttore (solo la prima volta): '+Math.min(99,Math.round(got/PARTS_MB/1e4))+'%'};
   const js=await(await part('motore.js',()=>{})).blob(),f={};
   await Promise.all(Object.entries(PARTS).map(async([k,n])=>{
     const r=await part(n,tick);
@@ -581,14 +653,25 @@ async function startEngine(){
   try{await within(call({files:engineFiles.f}),60000)}catch(e){w.terminate();throw e}
   return {translate:text=>call({text}),destroy(){w.terminate();fail(new Error('traduttore riavviato'))}};
 }
-async function openTranslator(){
+async function openOwn(){
   const old=translator;translator=null;try{old&&old.destroy&&old.destroy()}catch(_){}
-  try{await loadEngineFiles();translator=await startEngine()}
-  catch(e){
-    console.warn('traduttore del lettore:',e);
-    if(!('Translator' in self))throw e;
-    translator=await within(Translator.create({sourceLanguage:'en',targetLanguage:'it'}),60000).catch(()=>{throw e});
-  }
+  await loadEngineFiles();translator=await startEngine();
+}
+/* create() va chiamato subito, finché vale il clic dell'utente */
+async function openTranslator(){
+  let moving=false;
+  const made='Translator' in self?Translator.create({sourceLanguage:'en',targetLanguage:'it',
+    monitor(m){m.addEventListener('downloadprogress',e=>{if(e.loaded>0&&e.loaded<1)moving=true;if(!translator&&e.loaded>0)$('prepS').textContent='Scaricamento della lingua: '+Math.round(e.loaded*100)+'%'})}}):null;
+  if(made)try{
+    // se entro 10 secondi non è pronto e non sta nemmeno scaricando, è bloccato
+    made.catch(()=>{});
+    const t=await within(made,10000).catch(e=>{if(moving)return within(made,120000);throw e}),o=await within(t.translate('Good evening, my friend.'),8000);
+    if(!o||!o.trim())throw new Error('risposta vuota');
+    translator={chrome:true,translate:x=>t.translate(x),destroy:()=>t.destroy()};
+    loadEngineFiles().catch(()=>{});   // la riserva si prepara intanto
+    return;
+  }catch(e){console.warn('traduttore di Chrome:',e.message)}
+  await openOwn();
 }
 /* il modello a volte ripete le frasi di una parola: "Ascolta. Ascolta." */
 function once(src,o){
@@ -603,10 +686,10 @@ async function tr(text){
     const used=translator;
     try{
       if(!used)throw new Error('traduttore chiuso');
-      const o=await within(used.translate(text),8000);if(o&&o.trim())return once(text,o.trim());throw new Error('risposta vuota');
+      const o=await within(used.translate(text),used.chrome?2500:8000);if(o&&o.trim())return once(text,o.trim());throw new Error('risposta vuota');
     }catch(e){
       console.warn('traduttore:',e.message);if(i)throw e;
-      if(translator===used)reopening=reopening||openTranslator().finally(()=>{reopening=null});
+      if(translator===used)reopening=reopening||openOwn().finally(()=>{reopening=null});
       await reopening;
     }
   }
